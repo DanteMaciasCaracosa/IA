@@ -1,0 +1,21 @@
+# Datasets de imágenes (muy pesados para GitHub)
+Proyecto2_Animales/dataset/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.env
+venv/
+.venv/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# IDE
+.vscode/
+.idea/
+
+# Sistema
+Thumbs.db
+.DS_Store

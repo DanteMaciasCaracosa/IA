@@ -4,41 +4,36 @@ import random
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
+import numpy as np
 import pygame
 from sklearn.neural_network import MLPClassifier
+from sklearn.tree import DecisionTreeClassifier
 from sklearn.preprocessing import StandardScaler
 
 import matplotlib
-try:
-    matplotlib.use("TkAgg")
-except Exception:
-    try:
-        matplotlib.use("Qt5Agg")
-    except Exception:
-        pass  
+matplotlib.use("TkAgg")
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d import Axes3D  
-
-plt.ion()
 
 BASE_W, BASE_H = 1080, 720
 WINDOW_FRACTION = 0.97
 EXTRA_SCALE = 1.1
 
+
 @dataclass
-class Sample:
-    velocidad_bala: float
-    distancia: float
-    bala_y: float  
-    h1: int  
-    h2: int  
-    h3: int  
-    h4: int  
-    h5: int
-    h6: int
-    h7: int   
-    h8: int   
-    accion: int    
+class Muestra:
+    vel_proyectil: float
+    dist_objetivo: float
+    altura_proyectil: float
+    t1: int
+    t2: int
+    t3: int
+    t4: int
+    t5: int
+    t6: int
+    t7: int
+    t8: int
+    etiqueta: int
 
 class Juego:
     def __init__(self) -> None:
@@ -47,7 +42,7 @@ class Juego:
         self._fullscreen = False
         start_w, start_h = BASE_W, BASE_H
         self.pantalla = pygame.display.set_mode((start_w, start_h), self._flags)
-        pygame.display.set_caption("IA: Clonación con 8 Frames de Memoria")
+        pygame.display.set_caption("IA: Behaviour Cloning - 8 Steps Memory")
 
         self.BLANCO = (255, 255, 255)
         self.NEGRO = (0, 0, 0)
@@ -57,12 +52,19 @@ class Juego:
         self.corriendo = True
         self.modo_auto = False
         self.en_menu = True  
-        self.datos_modelo: List[Sample] = []
+        self.datos_modelo: List[Muestra] = []
         self.modelo: Optional[MLPClassifier] = None
         self.scaler: Optional[StandardScaler] = None
         self.modelo_entrenado = False
+        self.priors_mlp: Optional[np.ndarray] = None
+        self.clase_unica_mlp: Optional[int] = None
+        self.arbol: Optional[DecisionTreeClassifier] = None
+        self.arbol_entrenado = False
+        self.priors_arbol: Optional[np.ndarray] = None
+        self.clase_unica_arbol: Optional[int] = None
+        self.usar_arbol = False
         
-        # Historial ajustado a 8 frames para balancear la ecuación
+        
         self.memoria_acciones = [0] * 8
 
         self.w, self.h = start_w, start_h
@@ -78,7 +80,7 @@ class Juego:
         self.ground_y = self.h - int(100 * self.scale)
         self.player_size_normal = (int(32 * self.scale), int(48 * self.scale))
         self.player_size_agachado = (int(32 * self.scale), int(24 * self.scale))
-        self.bullet_size = (int(16 * self.scale), int(16 * self.scale))
+        self.bullet_size = (int(32 * self.scale), int(32 * self.scale))
         self.ship_size = (int(64 * self.scale), int(64 * self.scale))
         
         self.salto_vel_inicial = 16 * self.scale
@@ -97,22 +99,31 @@ class Juego:
         def safe_load(path: str, size: Tuple[int, int], color=(200, 200, 200, 255)) -> pygame.Surface:
             try:
                 img = pygame.image.load(path).convert_alpha()
-                return pygame.transform.smoothscale(img, size) 
+                return pygame.transform.smoothscale(img, size)
             except:
                 s = pygame.Surface(size, pygame.SRCALPHA); s.fill(color); return s
 
         base = os.path.dirname(__file__)
-        self.jugador_frames = [safe_load(os.path.join(base, f"assets/sprites/mario_frame_{i}.png"), self.player_size_normal) for i in range(1, 5)]
+
+        
+        frame_names = [f"assets/sprites/mono_frame_{i}.png" for i in range(1, 5)]
+        self.jugador_frames = []
+        for fname in frame_names:
+            f = safe_load(os.path.join(base, fname), self.player_size_normal, (80, 200, 120, 255))
+            self.jugador_frames.append(f)
+
+        self.jugador_frames = self.jugador_frames * 2
+
         self.jugador_agachado_img = pygame.transform.smoothscale(self.jugador_frames[0], self.player_size_agachado)
-        self.bala_img = safe_load(os.path.join(base, "assets/sprites/fire_ball.png"), self.bullet_size, (160, 120, 255))
-        self.fondo_img = safe_load(os.path.join(base, "assets/game/fondoMario.png"), (self.w, self.h), (40, 40, 40))
-        self.nave_img = safe_load(os.path.join(base, "assets/game/bowser.png"), self.ship_size, (140, 255, 200))
+        self.bala_frames = [safe_load(os.path.join(base, f"assets/sprites/proyectil_frame_{i}.png"), self.bullet_size, (255, 180, 50)) for i in range(1, 4)]
+        self.fondo_img = safe_load(os.path.join(base, "assets/game/fondo2.png"), (self.w, self.h), (20, 30, 60))
+        self.nave_img = safe_load(os.path.join(base, "assets/game/ufo.png"), self.ship_size, (200, 80, 80))
 
     def _toggle_fullscreen(self) -> None:
         self._fullscreen = not self._fullscreen
         if self._fullscreen:
             info = pygame.display.Info()
-            w = info.current_w or self.w
+            w = info.current_w or self.w 
             h = info.current_h or self.h
             self.pantalla = pygame.display.set_mode((w, h), pygame.FULLSCREEN)
             self._apply_resolution(w, h, reset_positions=True)
@@ -136,6 +147,12 @@ class Juego:
         self.modelo = None
         self.scaler = None
         self.modelo_entrenado = False
+        self.priors_mlp = None
+        self.clase_unica_mlp = None
+        self.arbol = None
+        self.arbol_entrenado = False
+        self.priors_arbol = None
+        self.clase_unica_arbol = None
 
     def exportar_datos_csv(self) -> str:
         if not self.datos_modelo: return "No hay datos para exportar."
@@ -144,54 +161,57 @@ class Juego:
         try:
             with open(ruta, "w", newline="", encoding="utf-8") as f:
                 writer = csv.writer(f)
-                writer.writerow(["velocidad_bala", "distancia", "bala_y", "h1", "h2", "h3", "h4", "h5", "h6", "h7", "h8", "accion"])
+                writer.writerow(["vel_proyectil", "dist_objetivo", "altura_proyectil", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "etiqueta"])
                 for s in self.datos_modelo:
-                    writer.writerow([s.velocidad_bala, s.distancia, s.bala_y, s.h1, s.h2, s.h3, s.h4, s.h5, s.h6, s.h7, s.h8, s.accion])
+                    writer.writerow([s.vel_proyectil, s.dist_objetivo, s.altura_proyectil, s.t1, s.t2, s.t3, s.t4, s.t5, s.t6, s.t7, s.t8, s.etiqueta])
         except Exception as e:
             return f"Error al guardar CSV: {e}"
         return f"CSV guardado en datos_mlp.csv ({len(self.datos_modelo)} filas)."
 
     def graficar_datos_2d(self) -> str:
         if not self.datos_modelo: return "No hay datos para graficar."
-        xs = [s.distancia for s in self.datos_modelo]
-        ys = [s.bala_y for s in self.datos_modelo]
-        colores = {0: "gray", 1: "red", 2: "green"}
-        cs = [colores[s.accion] for s in self.datos_modelo]
+        try:
+            xs = [s.dist_objetivo for s in self.datos_modelo]
+            ys = [s.altura_proyectil for s in self.datos_modelo]
+            colores = {0: "gray", 1: "red", 2: "green"}
+            cs = [colores.get(int(s.etiqueta), "blue") for s in self.datos_modelo]
 
-        fig_num = plt.figure("Datos MLP - 2D", figsize=(8, 6)).number
-        plt.figure(fig_num)
-        plt.clf()
-        ax = plt.gca()
-        ax.scatter(xs, ys, c=cs, alpha=0.6, edgecolors="k", s=30)
-        ax.set_xlabel("Distancia jugador-bala")
-        ax.set_ylabel("Altura de la bala (Y)")
-        ax.set_title("Datos MLP (Gris=Nada, Rojo=Salto, Verde=Agacharse)")
-        ax.grid(True, alpha=0.3)
-        plt.tight_layout()
-        plt.show(block=False)
-        plt.draw() 
-        return "Mostrando gráfica 2D interactiva."
+            plt.close("Datos MLP - 2D")
+            fig = plt.figure("Datos MLP - 2D", figsize=(8, 6))
+            ax = fig.add_subplot(111)
+            ax.scatter(xs, ys, c=cs, alpha=0.6, edgecolors="k", s=30)
+            ax.set_xlabel("Distancia jugador-bala")
+            ax.set_ylabel("Altura de la bala (Y)")
+            ax.set_title("Datos MLP (Gris=Nada, Rojo=Salto, Verde=Agacharse)")
+            ax.grid(True, alpha=0.3)
+            plt.tight_layout()
+            plt.show()
+            return "Gráfica 2D cerrada. Volviendo al menú."
+        except Exception as e:
+            return f"Error al graficar 2D: {e}"
 
     def graficar_datos_3d(self) -> str:
         if not self.datos_modelo: return "No hay datos para graficar."
-        xs = [s.distancia for s in self.datos_modelo]
-        ys = [s.velocidad_bala for s in self.datos_modelo]
-        zs = [s.bala_y for s in self.datos_modelo]
-        colores = {0: "gray", 1: "red", 2: "green"}
-        cs = [colores[s.accion] for s in self.datos_modelo]
+        try:
+            xs = [s.dist_objetivo for s in self.datos_modelo]
+            ys = [s.vel_proyectil for s in self.datos_modelo]
+            zs = [s.altura_proyectil for s in self.datos_modelo]
+            colores = {0: "gray", 1: "red", 2: "green"}
+            cs = [colores.get(int(s.etiqueta), "blue") for s in self.datos_modelo]
 
-        fig = plt.figure("Datos MLP - 3D", figsize=(8, 6))
-        plt.clf()
-        ax = fig.add_subplot(111, projection="3d")
-        ax.scatter(xs, ys, zs, c=cs, alpha=0.6, edgecolors="k", s=30)
-        ax.set_xlabel("Distancia")
-        ax.set_ylabel("Velocidad bala")
-        ax.set_zlabel("Altura bala (Y)")
-        ax.set_title("Espacio de Características 3D")
-        plt.tight_layout()
-        plt.show(block=False)
-        plt.draw() 
-        return "Mostrando gráfica 3D interactiva."
+            plt.close("Datos MLP - 3D")
+            fig = plt.figure("Datos MLP - 3D", figsize=(8, 6))
+            ax = fig.add_subplot(111, projection="3d")
+            ax.scatter(xs, ys, zs, c=cs, alpha=0.6, edgecolors="k", s=30)
+            ax.set_xlabel("Distancia")
+            ax.set_ylabel("Velocidad bala")
+            ax.set_zlabel("Altura bala (Y)")
+            ax.set_title("Espacio de Características 3D")
+            plt.tight_layout()
+            plt.show()
+            return "Gráfica 3D cerrada. Volviendo al menú."
+        except Exception as e:
+            return f"Error al graficar 3D: {e}"
 
     def disparar_bala(self) -> None:
         if not self.bala_disparada:
@@ -240,83 +260,60 @@ class Juego:
             dist = float(self.w * 2) 
             alt = float(self.ground_y)
             
-        self.datos_modelo.append(Sample(
-            velocidad_bala=vel,
-            distancia=dist,
-            bala_y=alt,
-            h1=float(self.memoria_acciones[0]),
-            h2=float(self.memoria_acciones[1]),
-            h3=float(self.memoria_acciones[2]),
-            h4=float(self.memoria_acciones[3]),
-            h5=float(self.memoria_acciones[4]),
-            h6=float(self.memoria_acciones[5]),
-            h7=float(self.memoria_acciones[6]),
-            h8=float(self.memoria_acciones[7]),
-            accion=accion_manual
+        self.datos_modelo.append(Muestra(
+            vel_proyectil=vel,
+            dist_objetivo=dist,
+            altura_proyectil=alt,
+            t1=float(self.memoria_acciones[0]),
+            t2=float(self.memoria_acciones[1]),
+            t3=float(self.memoria_acciones[2]),
+            t4=float(self.memoria_acciones[3]),
+            t5=float(self.memoria_acciones[4]),
+            t6=float(self.memoria_acciones[5]),
+            t7=float(self.memoria_acciones[6]),
+            t8=float(self.memoria_acciones[7]),
+            etiqueta=accion_manual
         ))
 
     def entrenar_modelo(self) -> Tuple[bool, str]:
         if len(self.datos_modelo) < 150:
             return False, f"Faltan datos ({len(self.datos_modelo)}/150). Juega en Manual."
-        
-        # =========================================================
-        # MITIGACIÓN DE EXCEPCIONES Y RUIDO (Umbrales Separados)
-        # =========================================================
-        # 1. Contamos cuántas veces hiciste cada acción
+
+        X = [[s.vel_proyectil, s.dist_objetivo, s.altura_proyectil, s.t1, s.t2, s.t3, s.t4, s.t5, s.t6, s.t7, s.t8] for s in self.datos_modelo]
+        y = [s.etiqueta for s in self.datos_modelo]
+
         conteos = {0: 0, 1: 0, 2: 0}
-        for s in self.datos_modelo:
-            conteos[s.accion] += 1
-            
-        # 2. Definimos umbrales independientes para cada acción
-        UMBRAL_SALTO = 4    # Mínimo de veces que debes saltar para que no sea ignorado
-        UMBRAL_AGACHA = 8   # Mínimo de veces que debes agacharte para que no sea ignorado
-        
-        # El 0 (no hacer nada) siempre es válido
-        acciones_validas = [0]
-        
-        # Evaluamos el estado de Salto (1)
-        if conteos[1] >= UMBRAL_SALTO: 
-            acciones_validas.append(1)
-        else:
-            print(f"Filtro: Ignorando Salto (1) -> Ocurrió {conteos[1]} veces (mínimo {UMBRAL_SALTO}).")
-            
-        # Evaluamos el estado de Agacharse (2)
-        if conteos[2] >= UMBRAL_AGACHA: 
-            acciones_validas.append(2)
-        else:
-            print(f"Filtro: Ignorando Agacharse (2) -> Ocurrió {conteos[2]} veces (mínimo {UMBRAL_AGACHA}).")
+        for a in y: conteos[a] += 1
+        info = f"Dataset: Nada={conteos[0]}, Salto={conteos[1]}, Agacharse={conteos[2]}"
 
-        # 3. Filtramos los datos ignorando las acciones que no superaron sus respectivos umbrales
-        datos_limpios = [s for s in self.datos_modelo if s.accion in acciones_validas]
-
-        # Preparamos X e y solo con los datos válidos
-        X = [[s.velocidad_bala, s.distancia, s.bala_y, s.h1, s.h2, s.h3, s.h4, s.h5, s.h6, s.h7, s.h8] for s in datos_limpios]
-        y = [s.accion for s in datos_limpios]
-        
-        # Verificamos que tras limpiar siga habiendo al menos 2 acciones diferentes para entrenar
         if len(set(y)) < 2:
-            return False, "Tras ignorar las excepciones, no hay suficientes acciones distintas para aprender."
+            self.clase_unica_mlp = int(y[0])
+            self.modelo_entrenado = True
+            return True, f"¡Clonación Lista! Similitud: 100.0% | {info}"
 
         self.scaler = StandardScaler()
         X_scaled = self.scaler.fit_transform(X)
-        
+
         self.modelo = MLPClassifier(
-            hidden_layer_sizes=(32, 16), 
+            hidden_layer_sizes=(32, 16),
             activation="relu",
             solver="lbfgs",
-            alpha=1e-4, 
+            alpha=1e-4,
             max_iter=2000,
             random_state=42
         )
-            
+
         self.modelo.fit(X_scaled, y)
         self.modelo_entrenado = True
+        priors = np.array([conteos[c] for c in self.modelo.classes_], dtype=float)
+        self.priors_mlp = priors / priors.sum()
         acc = self.modelo.score(X_scaled, y)
-        return True, f"¡Clonación Lista! Similitud: {acc*100:.1f}%"
+        return True, f"¡Clonación Lista! Similitud: {acc*100:.1f}% | {info}"
 
     def decision_auto(self) -> int:
         if not self.modelo_entrenado: return 0
-        
+        if self.clase_unica_mlp is not None: return self.clase_unica_mlp
+
         if self.bala_disparada:
             vel = float(self.velocidad_bala)
             dist = float(self.bala.x - self.jugador.x)
@@ -337,17 +334,79 @@ class Juego:
               float(self.memoria_acciones[7])]]
               
         Xs = self.scaler.transform(X)
-        return int(self.modelo.predict(Xs)[0])
+        proba = self.modelo.predict_proba(Xs)[0]
+        posterior = proba * self.priors_mlp
+        posterior = posterior / posterior.sum()
+        idx = int(np.random.choice(len(posterior), p=posterior))
+        return int(self.modelo.classes_[idx])
+
+    def entrenar_arbol(self) -> Tuple[bool, str]:
+        if len(self.datos_modelo) < 150:
+            return False, f"Faltan datos ({len(self.datos_modelo)}/150). Juega en Manual."
+
+        X = [[s.vel_proyectil, s.dist_objetivo, s.altura_proyectil, s.t1, s.t2, s.t3, s.t4, s.t5, s.t6, s.t7, s.t8] for s in self.datos_modelo]
+        y = [s.etiqueta for s in self.datos_modelo]
+
+        conteos = {0: 0, 1: 0, 2: 0}
+        for a in y: conteos[a] += 1
+        info = f"Dataset: Nada={conteos[0]}, Salto={conteos[1]}, Agacharse={conteos[2]}"
+
+        if len(set(y)) < 2:
+            self.clase_unica_arbol = int(y[0])
+            self.arbol_entrenado = True
+            return True, f"Arbol entrenado! Precision: 100.0% | {info}"
+
+        self.arbol = DecisionTreeClassifier(max_depth=5, random_state=42)
+        self.arbol.fit(X, y)
+        self.arbol_entrenado = True
+        priors = np.array([conteos[c] for c in self.arbol.classes_], dtype=float)
+        self.priors_arbol = priors / priors.sum()
+        acc = self.arbol.score(X, y)
+        return True, f"Arbol entrenado! Precision: {acc*100:.1f}% | {info}"
+
+    def decision_auto_arbol(self) -> int:
+        if not self.arbol_entrenado: return 0
+        if self.clase_unica_arbol is not None: return self.clase_unica_arbol
+
+        if self.bala_disparada:
+            vel = float(self.velocidad_bala)
+            dist = float(self.bala.x - self.jugador.x)
+            alt = float(self.bala.y)
+        else:
+            vel = 0.0
+            dist = float(self.w * 2)
+            alt = float(self.ground_y)
+
+        X = [[vel, dist, alt,
+              float(self.memoria_acciones[0]),
+              float(self.memoria_acciones[1]),
+              float(self.memoria_acciones[2]),
+              float(self.memoria_acciones[3]),
+              float(self.memoria_acciones[4]),
+              float(self.memoria_acciones[5]),
+              float(self.memoria_acciones[6]),
+              float(self.memoria_acciones[7])]]
+        proba = self.arbol.predict_proba(X)[0]
+        posterior = proba * self.priors_arbol
+        posterior = posterior / posterior.sum()
+        idx = int(np.random.choice(len(posterior), p=posterior))
+        return int(self.arbol.classes_[idx])
 
     def _dibujar_menu(self, msg: str = "") -> None:
         self.pantalla.fill(self.NEGRO)
         txt = self.fuente.render(f"Memoria Grabada: {len(self.datos_modelo)} cuadros", True, self.BLANCO)
         self.pantalla.blit(txt, (50, 50))
-        
+        mlp_estado = "Listo" if self.modelo_entrenado else "Sin entrenar"
+        arbol_estado = "Listo" if self.arbol_entrenado else "Sin entrenar"
+        txt2 = self.fuente_chica.render(f"MLP: {mlp_estado}   |   Arbol: {arbol_estado}", True, self.AMARILLO)
+        self.pantalla.blit(txt2, (50, 78))
+
         opciones = [
-            "M - Jugar Manual (Inicia grabación limpia)", 
-            "A - Auto (Dejar a tu IA clonada jugar)", 
-            "T - Entrenar Clonación Exacta", 
+            "M - Jugar Manual (Inicia grabacion limpia)",
+            "T - Entrenar MLP (Red Neuronal)",
+            "D - Entrenar Arbol de Decision",
+            "A - Auto con MLP",
+            "Z - Auto con Arbol de Decision",
             "C - Exportar datos a CSV",
             "2 - Graficar 2D",
             "3 - Graficar 3D",
@@ -356,11 +415,11 @@ class Juego:
         ]
         for i, op in enumerate(opciones):
             t = self.fuente.render(op, True, self.GRIS)
-            self.pantalla.blit(t, (50, 100 + i*35))
-            
+            self.pantalla.blit(t, (50, 108 + i*30))
+
         if msg:
             m = self.fuente_chica.render(msg, True, self.AMARILLO)
-            self.pantalla.blit(m, (50, 400))
+            self.pantalla.blit(m, (50, 420))
         pygame.display.flip()
 
     def loop(self) -> None:
@@ -380,13 +439,23 @@ class Juego:
                             self._reset_estado_juego()
                             msg = ""
                         elif e.key == pygame.K_a:
-                            if self.modelo_entrenado: 
+                            if self.modelo_entrenado:
                                 self.modo_auto = True
+                                self.usar_arbol = False
                                 self.en_menu = False
-                                self._reset_estado_juego() 
+                                self._reset_estado_juego()
                                 msg = ""
-                            else: msg = "Primero entrena el clon (T)."
+                            else: msg = "Primero entrena el MLP (T)."
+                        elif e.key == pygame.K_z:
+                            if self.arbol_entrenado:
+                                self.modo_auto = True
+                                self.usar_arbol = True
+                                self.en_menu = False
+                                self._reset_estado_juego()
+                                msg = ""
+                            else: msg = "Primero entrena el Arbol (D)."
                         elif e.key == pygame.K_t: ok, msg = self.entrenar_modelo()
+                        elif e.key == pygame.K_d: ok, msg = self.entrenar_arbol()
                         elif e.key == pygame.K_c: msg = self.exportar_datos_csv()
                         elif e.key == pygame.K_2: msg = self.graficar_datos_2d()
                         elif e.key == pygame.K_3: msg = self.graficar_datos_3d()
@@ -404,7 +473,7 @@ class Juego:
                     self._reset_estado_juego()
 
             if self.modo_auto:
-                dec = self.decision_auto()
+                dec = self.decision_auto_arbol() if self.usar_arbol else self.decision_auto()
                 if dec == 1: self.iniciar_salto()
                 self.agachado = (dec == 2)
                 
@@ -414,7 +483,7 @@ class Juego:
                 if keys[pygame.K_SPACE]: self.iniciar_salto(); accion_actual = 1
                 elif keys[pygame.K_DOWN] or keys[pygame.K_s]: self.agachado = True; accion_actual = 2
                 else: self.agachado = False
-                
+
                 self.registrar_datos(accion_actual)
                 self.memoria_acciones.pop(0)
                 self.memoria_acciones.append(accion_actual)
@@ -434,11 +503,12 @@ class Juego:
             
             if self.agachado and self.en_suelo: self.pantalla.blit(self.jugador_agachado_img, (self.jugador.x, self.jugador.y))
             else:
-                frame = (pygame.time.get_ticks() // 100) % 4
+                frame = (pygame.time.get_ticks() // 100) % 8
                 self.pantalla.blit(self.jugador_frames[frame], (self.jugador.x, self.jugador.y))
             
             self.bala.x += self.velocidad_bala
-            self.pantalla.blit(self.bala_img, (self.bala.x, self.bala.y))
+            bala_frame = self.bala_frames[(pygame.time.get_ticks() // 120) % 3]
+            self.pantalla.blit(bala_frame, (self.bala.x, self.bala.y))
             if self.bala.x < -self.bullet_size[0]: self.bala_disparada = False
             
             if self.jugador.colliderect(self.bala): self._reset_estado_juego()
